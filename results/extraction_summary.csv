@@ -1,0 +1,7 @@
+﻿Dataset,Method,Alerts,Supplier_F1,Strict_Delay_F1,SKU_Overlap_F1,SKU_Macro_Recall,OOS_FP_Rate,Hallucination_Rate,Parse_Error_Rate,Avg_Latency_Sec,Input_Tokens,Output_Tokens
+Standard Test (N=150),Baseline (Regex),150,1.0,1.0,0.84,0.84,,0.0,0.0,0.0,0,0
+Standard Test (N=150),LLM (no-RAG),150,1.0,1.0,0.84,0.84,,0.0,0.0,0.983,229392,50194
+Standard Test (N=150),LLM + RAG,150,1.0,1.0,1.0,1.0,,0.0,0.0,2.176,316460,70637
+Hard Stress Test (N=150),Baseline (Regex),150,0.6345,0.6024,0.6345,1.0,0.0,0.0,0.0,0.0,0,0
+Hard Stress Test (N=150),LLM (no-RAG),150,0.9934,0.9934,0.9934,1.0,0.0,0.0,0.0,1.013,230209,50044
+Hard Stress Test (N=150),LLM + RAG,150,0.9967,0.9967,0.9967,1.0,0.0,0.0,0.0,1.273,320400,65037

@@ -1,0 +1,6 @@
+.env
+__pycache__/
+*.pyc
+.vscode/
+data/incidents.jsonl
+data/gold_labels.jsonl
