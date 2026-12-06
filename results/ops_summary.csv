@@ -1,0 +1,6 @@
+﻿Method,Total_Cost,Delay_Penalty,Expedite_Cost,Expedite_Count,Keep_Count,Human_Review_Count,Human_Review_Cost,Late_Order_Items,Savings_vs_No_Reaction,Savings_Pct
+no_reaction,9377.08,9377.08,0.0,0,150,0,0.0,1773,0.0,0.0
+Baseline (Regex),13168.2,9248.2,70.0,14,59,77,3850.0,1764,-3791.12,-40.43
+LLM (no-RAG),13168.2,9248.2,70.0,14,59,77,3850.0,1764,-3791.12,-40.43
+LLM + RAG,12518.2,9248.2,70.0,14,72,64,3200.0,1764,-3141.12,-33.5
+Gold (Oracle),12518.2,9248.2,70.0,14,72,64,3200.0,1764,-3141.12,-33.5
