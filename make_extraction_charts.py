@@ -78,7 +78,7 @@ for dataset_name, method, gold_path, inc_path, pred_path in RUNS:
             "OOS_FP_Rate": res["oos_false_positive"]["rate"],
             "Hallucination_Rate": res["entity_hallucination"]["hallucination_rate"],
             "Parse_Error_Rate": res["parse_error_rate"],
-            "Avg_Latency_Sec": res["avg_latency_sec"],
+            "Median_Latency_Sec": res["median_latency_sec"],
             "Input_Tokens": res["input_tokens"],
             "Output_Tokens": res["output_tokens"],
         }
@@ -91,28 +91,42 @@ print(f"Saved CSV: {csv_path}")
 print(df.to_string(index=False))
 
 # ---------------------------------------------------------------------------
-# Plot English Comparison Chart (300 DPI)
+# Plot Unified English Comparison Chart (300 DPI)
 # ---------------------------------------------------------------------------
 plt.rcParams["font.sans-serif"] = ["DejaVu Sans", "Arial"]
 fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), sharey=True)
 
 datasets = [
-    ("Standard Test (N=150)", "Standard Test Set (N=150)", "Supplier_F1", "SKU_Overlap_F1", "Supplier F1", "Supplier + SKU F1"),
-    ("Hard Stress Test (N=150)", "Hard Stress-Test Set (N=150)", "SKU_Overlap_F1", "Strict_Delay_F1", "Supplier + SKU F1", "Strict Delay F1"),
+    ("Standard Test (N=150)", "Standard Test Set (N=150)"),
+    ("Hard Stress Test (N=150)", "Hard Stress-Test Set (N=150)"),
 ]
 
 bar_w = 0.34
 x = [0, 1, 2]
 colors = ["#4C72B0", "#DD8452"]
 
-for ax, (ds_key, title, col1, col2, label1, label2) in zip(axes, datasets):
+for ax, (ds_key, title) in zip(axes, datasets):
     sub = df[df["Dataset"] == ds_key]
-    v1 = sub[col1].tolist()
-    v2 = sub[col2].tolist()
+    v1 = sub["SKU_Overlap_F1"].tolist()
+    v2 = sub["Strict_Delay_F1"].tolist()
     methods = sub["Method"].tolist()
 
-    b1 = ax.bar([i - bar_w / 2 for i in x], v1, width=bar_w, label=label1, color=colors[0], edgecolor="white")
-    b2 = ax.bar([i + bar_w / 2 for i in x], v2, width=bar_w, label=label2, color=colors[1], edgecolor="white")
+    b1 = ax.bar(
+        [i - bar_w / 2 for i in x],
+        v1,
+        width=bar_w,
+        label="Supplier + SKU F1",
+        color=colors[0],
+        edgecolor="white",
+    )
+    b2 = ax.bar(
+        [i + bar_w / 2 for i in x],
+        v2,
+        width=bar_w,
+        label="Strict Delay F1",
+        color=colors[1],
+        edgecolor="white",
+    )
 
     for bars in (b1, b2):
         for bar in bars:
@@ -137,7 +151,12 @@ for ax, (ds_key, title, col1, col2, label1, label2) in zip(axes, datasets):
     ax.legend(loc="lower right", frameon=True, fontsize=9)
 
 axes[0].set_ylabel("F1 Score", fontsize=11, fontweight="bold")
-fig.suptitle("Extraction Performance: Classical Baseline vs. LLM (no-RAG vs. RAG)", fontsize=13, fontweight="bold", y=0.98)
+fig.suptitle(
+    "Extraction Performance: Classical Baseline vs. LLM (no-RAG vs. RAG)",
+    fontsize=13,
+    fontweight="bold",
+    y=0.98,
+)
 plt.tight_layout()
 
 png_path = os.path.join("results", "extraction_comparison.png")

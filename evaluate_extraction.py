@@ -1,12 +1,12 @@
 import argparse
 from dataclasses import dataclass, field
 import json
+import statistics
 from typing import Optional
 
 try:
     from schema import DisruptionEvent, ExtractionResult
 except ImportError:
-    # 若本機 Windows 應用程式控制原則封鎖 pydantic_core，改用純 Python 相容實作
     _CAUSE_ALIASES = {
         "port congestion": "port_congestion",
         "port_congestion": "port_congestion",
@@ -87,9 +87,6 @@ except ImportError:
             )
 
 
-# ---------------------------------------------------------------------------
-# 專案主檔對照（3 個供應商、6 個模擬 SKU）
-# ---------------------------------------------------------------------------
 SUPPLIER_TO_SKUS: dict[str, set[str]] = {
     "S01": {"P1001", "P1002"},
     "S02": {"P1020", "P1021"},
@@ -99,16 +96,12 @@ VALID_SUPPLIERS: set[str] = set(SUPPLIER_TO_SKUS.keys())
 VALID_SKUS: set[str] = set().union(*SUPPLIER_TO_SKUS.values())
 
 
-# ---------------------------------------------------------------------------
-# 讀檔與格式轉換
-# ---------------------------------------------------------------------------
 def load_jsonl(path: str) -> list[dict]:
     with open(path, encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
 
 
 def _gold_row_to_extraction_result(row: dict) -> ExtractionResult:
-    """同時相容標準 ExtractionResult 格式與 Una 的扁平版 gold_labels.jsonl。"""
     if "events" in row and "in_scope" in row:
         return ExtractionResult.model_validate(row)
 
@@ -132,7 +125,6 @@ def _gold_row_to_extraction_result(row: dict) -> ExtractionResult:
             )
         )
     else:
-        # 多供應商時，依主檔把 affected_products 拆回對應的供應商
         prod_set = {str(s).strip().upper() for s in affected_products}
         for sup in supplier_ids:
             sup_skus = sorted(prod_set & SUPPLIER_TO_SKUS.get(sup, set()))
@@ -154,7 +146,6 @@ def load_gold(
     split: Optional[str] = None,
     only_alert_ids: Optional[set[str]] = None,
 ) -> dict[str, ExtractionResult]:
-    """讀取 gold_labels.jsonl -> {alert_id: ExtractionResult}"""
     golds: dict[str, ExtractionResult] = {}
     for row in load_jsonl(path):
         if split and row.get("split") != split:
@@ -167,7 +158,6 @@ def load_gold(
 
 
 def load_preds(path: str) -> dict[str, ExtractionResult]:
-    """讀取 pred_*.jsonl -> {alert_id: ExtractionResult}"""
     preds: dict[str, ExtractionResult] = {}
     for row in load_jsonl(path):
         res = ExtractionResult.model_validate(row)
@@ -176,7 +166,6 @@ def load_preds(path: str) -> dict[str, ExtractionResult]:
 
 
 def load_incidents_text(path: str) -> dict[str, str]:
-    """讀取 incidents.jsonl -> {alert_id: text}，用於檢查實體是否有文字依據"""
     out: dict[str, str] = {}
     for row in load_jsonl(path):
         aid = row.get("alert_id") or row.get("incident_id")
@@ -186,7 +175,6 @@ def load_incidents_text(path: str) -> dict[str, str]:
 
 
 def load_docs_text(path: str) -> dict[str, str]:
-    """讀取 documents.jsonl -> {doc_id: text}，用於檢查實體是否有 RAG 依據"""
     out: dict[str, str] = {}
     for row in load_jsonl(path):
         did = row.get("doc_id")
@@ -195,9 +183,6 @@ def load_docs_text(path: str) -> dict[str, str]:
     return out
 
 
-# ---------------------------------------------------------------------------
-# 事件配對與指標計算
-# ---------------------------------------------------------------------------
 def events_match(
     p: DisruptionEvent,
     g: DisruptionEvent,
@@ -215,7 +200,6 @@ def match_events(
     gold_events: list[DisruptionEvent],
     require_sku_overlap: bool = False,
 ) -> list[tuple[DisruptionEvent, DisruptionEvent]]:
-    """每個 gold event 只配一次，優先配 delay_days 相同者。回傳 [(pred, gold), ...]"""
     used: set[int] = set()
     pairs: list[tuple[DisruptionEvent, DisruptionEvent]] = []
     for g in gold_events:
@@ -255,22 +239,18 @@ def evaluate_extraction(
     incidents_text: Optional[dict[str, str]] = None,
     docs_text: Optional[dict[str, str]] = None,
 ) -> dict:
-    # 1. 事件層計分：主表（只比 supplier_id）vs 嚴格對照（supplier_id + SKU 重疊）
     tp_sup_l = fp_sup_l = fn_sup_l = 0
     tp_sup_s = fp_sup_s = fn_sup_s = 0
     tp_sku_l = fp_sku_l = fn_sku_l = 0
     tp_sku_s = fp_sku_s = fn_sku_s = 0
 
-    # 2. SKU 欄位層（在 supplier_id 配對成功的事件內計算）
     sku_recalls: list[float] = []
     sku_precisions: list[float] = []
     sku_empty_pred_count = 0
 
-    # 3. 範圍外拒答 & 格式錯誤
     oos_total = oos_fp = 0
     parse_errors = 0
 
-    # 4. 實體幻覺率（預測出的 supplier_id 與 SKU 是否有依據）
     total_pred_entities = 0
     fabricated_entities = 0
     ungrounded_entities = 0
@@ -399,6 +379,7 @@ def evaluate_extraction(
         "parse_error_count": parse_errors,
         "parse_error_rate": round(parse_errors / n, 4) if n else None,
         "avg_latency_sec": round(sum(latencies) / len(latencies), 3) if latencies else None,
+        "median_latency_sec": round(statistics.median(latencies), 3) if latencies else None,
         "input_tokens": in_tok,
         "output_tokens": out_tok,
     }
@@ -442,21 +423,21 @@ def _run_self_test():
             }
         ),
     }
-    print("=== 假資料自我測試結果 ===")
+    print("=== Self-Test Result ===")
     print(json.dumps(evaluate_extraction(pred, gold), indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="評估 LLM / Baseline 抽取結果")
-    parser.add_argument("--gold", help="gold_labels.jsonl 路徑")
-    parser.add_argument("--pred", help="pred_rag.jsonl 或 pred_norag.jsonl 路徑")
-    parser.add_argument("--incidents", help="incidents.jsonl 路徑（用於檢查實體幻覺依據）")
-    parser.add_argument("--docs", help="documents.jsonl 路徑（用於檢查 RAG 依據）")
-    parser.add_argument("--split", default=None, help="只評 dev 或 test（預設不篩選）")
+    parser = argparse.ArgumentParser(description="Evaluate LLM / Baseline extraction results")
+    parser.add_argument("--gold", help="Path to gold_labels.jsonl")
+    parser.add_argument("--pred", help="Path to pred_*.jsonl")
+    parser.add_argument("--incidents", help="Path to incidents.jsonl (for grounding check)")
+    parser.add_argument("--docs", help="Path to documents.jsonl (for RAG grounding check)")
+    parser.add_argument("--split", default=None, help="Filter split: dev or test")
     parser.add_argument(
         "--eval-all-gold",
         action="store_true",
-        help="預設只評 pred 裡有出現的 alert_id；加此參數才評整個 gold",
+        help="Evaluate all gold records instead of intersecting with pred alert_ids",
     )
     args = parser.parse_args()
 
