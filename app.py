@@ -1,15 +1,29 @@
 import json
 import os
-import re
 import time
 
 import gradio as gr
 import pandas as pd
 
-# ------------------------------------------------------------------
-# Switch: Set to False once Lynn's decision_engine.py is ready
-# ------------------------------------------------------------------
-USE_MOCK = True
+
+def load_env_file(path: str = ".env") -> None:
+    """Load key=value pairs from .env if present (without extra dependencies)."""
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+load_env_file()
+
+from baseline import extract_rules
+from decision_engine import decide
+from extract_event import extract_event
 
 DOCS_PATH = os.path.join("data", "documents.jsonl")
 ORDERS_PATH = os.path.join("data", "orders.csv")
@@ -29,121 +43,9 @@ def load_documents_map(path: str) -> dict[str, dict]:
 
 
 DOCS_MAP = load_documents_map(DOCS_PATH)
-
-if not USE_MOCK:
-    from baseline import extract_rules
-    from decision_engine import decide
-    from extract_event import extract_event
-
-    ORDERS = pd.read_csv(ORDERS_PATH)
-    with open(COST_CONFIG_PATH, encoding="utf-8") as f:
-        COST_CONFIG = json.load(f)
-else:
-    ORDERS, COST_CONFIG = None, {}
-
-    # ---------------- MOCK: Follows shared interface spec ----------------
-    def _parse(text: str) -> dict:
-        sup = re.search(r"S\d+", text)
-        skus = re.findall(r"P\d+", text)
-        days = re.search(r"(\d+)\s*(?:天|days?)", text, flags=re.IGNORECASE)
-        return {
-            "supplier_id": sup.group(0) if sup else None,
-            "affected_skus": skus,
-            "delay_days": int(days.group(1)) if days else None,
-            "capacity_drop_pct": None,
-            "cause": "port_congestion" if ("港口" in text or "port" in text.lower()) else None,
-        }
-
-    def extract_rules(alert_id: str, text: str) -> dict:
-        ev = _parse(text)
-        has_ev = ev["supplier_id"] is not None or ev["delay_days"] is not None
-        return {
-            "alert_id": alert_id,
-            "in_scope": has_ev,
-            "events": [ev] if has_ev else [],
-            "evidence_doc_ids": [],
-            "parse_error": False,
-            "latency_sec": 0.01,
-            "input_tokens": 0,
-            "output_tokens": 0,
-        }
-
-    def extract_event(alert_id: str, text: str, use_rag: bool = True) -> dict:
-        r = extract_rules(alert_id, text)
-        if use_rag and r["events"]:
-            sup = r["events"][0].get("supplier_id")
-            sup_doc = {"S03": "D001", "S02": "D002", "S01": "D003"}.get(sup)
-            r["evidence_doc_ids"] = [d for d in [sup_doc, "D004", "D005"] if d]
-            if sup and not r["events"][0]["affected_skus"]:
-                r["events"][0]["affected_skus"] = {
-                    "S01": ["P1001", "P1002"],
-                    "S02": ["P1020", "P1021"],
-                    "S03": ["P1014", "P1015"],
-                }.get(sup, [])
-        else:
-            r["evidence_doc_ids"] = []
-        r["latency_sec"] = 1.2 if use_rag else 0.8
-        return r
-
-    def decide(
-        result,
-        orders_df,
-        cost_config,
-        strategy="optimize",
-        incident_timestamp=None,
-        scope_type=None,
-        target_order_ids=None,
-        target_order_item_ids=None,
-    ) -> dict:
-        events = result["events"] if isinstance(result, dict) else result.events
-        in_scope = result.get("in_scope", True) if isinstance(result, dict) else result.in_scope
-        parse_err = result.get("parse_error", False) if isinstance(result, dict) else result.parse_error
-
-        if parse_err or not in_scope or not events or scope_type == "none":
-            return {
-                "alert_id": "DEMO",
-                "chosen_action": "human_review",
-                "total_cost": 0.0,
-                "late_orders": 0,
-                "late_days_total": 0,
-                "options": [],
-                "human_review_required": True,
-            }
-
-        days = 0
-        for e in events:
-            d = e["delay_days"] if isinstance(e, dict) else e.delay_days
-            if d is not None:
-                days = max(days, d)
-
-        if days == 0:
-            return {
-                "alert_id": "DEMO",
-                "chosen_action": "human_review",
-                "total_cost": 0.0,
-                "late_orders": 0,
-                "late_days_total": 0,
-                "options": [],
-                "human_review_required": True,
-            }
-
-        keep = {"action": "keep", "total_cost": 1200.0 * days, "late_orders": 3}
-        expedite = {
-            "action": "expedite",
-            "total_cost": 1500.0 + 1200.0 * max(0, days - 2),
-            "late_orders": 3 if days > 2 else 0,
-        }
-        options = [keep] if strategy == "no_reaction" else [keep, expedite]
-        best = keep if strategy == "no_reaction" else min(options, key=lambda o: o["total_cost"])
-        return {
-            "alert_id": "DEMO",
-            "chosen_action": best["action"],
-            "total_cost": best["total_cost"],
-            "late_orders": best["late_orders"],
-            "late_days_total": days if best["action"] == "keep" else max(0, days - 2),
-            "options": options,
-            "human_review_required": best["total_cost"] >= 5000,
-        }
+ORDERS = pd.read_csv(ORDERS_PATH)
+with open(COST_CONFIG_PATH, encoding="utf-8") as f:
+    COST_CONFIG = json.load(f)
 
 
 # ------------------------------------------------------------------
@@ -174,6 +76,20 @@ def lookup_evidence_docs(doc_ids: list[str]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=cols)
 
 
+def build_options_df(dec: dict) -> pd.DataFrame:
+    cols = ["Action", "Total Cost", "Selected"]
+    keep_t = dec.get("keep_total")
+    exp_t = dec.get("expedite_total")
+    chosen = dec.get("decision")
+    if keep_t is None and exp_t is None:
+        return pd.DataFrame(columns=cols)
+    rows = [
+        {"Action": "Keep", "Total Cost": round(float(keep_t), 2) if keep_t is not None else None, "Selected": chosen == "Keep"},
+        {"Action": "Expedite", "Total Cost": round(float(exp_t), 2) if exp_t is not None else None, "Selected": chosen == "Expedite"},
+    ]
+    return pd.DataFrame(rows, columns=cols)
+
+
 def run_route(
     route: str,
     alert_text: str,
@@ -189,18 +105,26 @@ def run_route(
         result = extract_rules("DEMO", alert_text)
 
     ts = incident_timestamp.strip() if incident_timestamp and incident_timestamp.strip() else None
-    kwargs = {
-        "incident_timestamp": ts,
-        "scope_type": scope_type,
-        "target_order_ids": target_order_ids or None,
-        "target_order_item_ids": None,
-    }
-    decision = decide(result, ORDERS, COST_CONFIG, strategy="optimize", **kwargs)
-    no_react = decide(result, ORDERS, COST_CONFIG, strategy="no_reaction", **kwargs)
+    dec = decide(
+        result,
+        ORDERS,
+        COST_CONFIG,
+        strategy="optimize",
+        incident_timestamp=ts,
+        scope_type=scope_type,
+        target_order_ids=target_order_ids or None,
+        target_order_item_ids=None,
+    )
 
     res_dict = as_dict(result)
     docs_df = lookup_evidence_docs(res_dict.get("evidence_doc_ids", []))
-    return res_dict, docs_df, decision, no_react, time.time() - t0
+    return res_dict, docs_df, dec, time.time() - t0
+
+
+def _fmt_cost(val) -> str:
+    if val is None or pd.isna(val):
+        return "N/A (Human Review / Out-of-Scope)"
+    return f"{float(val):,.2f}"
 
 
 def analyze(
@@ -214,27 +138,35 @@ def analyze(
         raise gr.Error("Please enter an alert message first.")
 
     order_ids = [x.strip() for x in (target_orders_str or "").split(",") if x.strip()]
-    runs = {
-        "ai": run_route("ai", alert_text, incident_timestamp, scope_type, order_ids),
-        "baseline": run_route("baseline", alert_text, incident_timestamp, scope_type, order_ids),
-    }
-    chosen = "ai" if route_label == "AI Copilot" else "baseline"
-    result, docs_df, decision, no_react, _ = runs[chosen]
+    try:
+        runs = {
+            "ai": run_route("ai", alert_text, incident_timestamp, scope_type, order_ids),
+            "baseline": run_route("baseline", alert_text, incident_timestamp, scope_type, order_ids),
+        }
+    except Exception as e:
+        raise gr.Error(f"Execution failed: {e}")
 
-    options_df = (
-        pd.DataFrame(decision["options"])
-        if decision.get("options")
-        else pd.DataFrame(columns=["action", "total_cost", "late_orders"])
+    chosen_key = "ai" if route_label == "AI Copilot" else "baseline"
+    result, docs_df, dec, _ = runs[chosen_key]
+    options_df = build_options_df(dec)
+
+    action = dec.get("decision", "unknown")
+    sel_cost = dec.get("selected_cost")
+    keep_cost = dec.get("keep_total")
+    saving_str = (
+        f"{float(keep_cost) - float(sel_cost):,.2f}"
+        if sel_cost is not None and keep_cost is not None and not pd.isna(sel_cost)
+        else "N/A"
     )
 
-    saving = no_react["total_cost"] - decision["total_cost"]
     lines = [
-        f"### Recommended Action: **{decision['chosen_action']}**",
-        f"- Total Cost: {decision['total_cost']:,.2f}",
-        f"- Cost Savings vs. No-Reaction: {saving:,.2f}",
-        f"- Estimated Late Orders: {decision['late_orders']}",
+        f"### Recommended Action: **{action}**",
+        f"- Selected Cost: {_fmt_cost(sel_cost)}",
+        f"- Cost Savings vs. Keep (No-Reaction): {saving_str}",
+        f"- Matched Order Items: {dec.get('matched_order_items', 0)}",
+        f"- Reason: `{dec.get('review_reason', '')}`",
     ]
-    if decision.get("human_review_required"):
+    if action == "human_review" or dec.get("human_review_required"):
         lines.append("- ⚠️ Human review required before execution.")
     if result.get("parse_error"):
         lines.append("- ⚠️ Parse error detected; this extraction result is invalid.")
@@ -244,14 +176,18 @@ def analyze(
 
     rows = []
     for name, key in [("Classical Baseline", "baseline"), ("AI Copilot", "ai")]:
-        _, _, dec, nr, sec = runs[key]
+        _, _, d, sec = runs[key]
+        sc = d.get("selected_cost")
+        kt = d.get("keep_total")
+        sav = round(float(kt) - float(sc), 2) if sc is not None and kt is not None and not pd.isna(sc) else None
         rows.append(
             {
                 "Route": name,
-                "Chosen Action": dec["chosen_action"],
-                "Total Cost": round(dec["total_cost"], 2),
-                "Late Orders": dec["late_orders"],
-                "Savings vs. No-Reaction": round(nr["total_cost"] - dec["total_cost"], 2),
+                "Decision": d.get("decision"),
+                "Matched Items": d.get("matched_order_items", 0),
+                "Selected Cost": round(float(sc), 2) if sc is not None and not pd.isna(sc) else None,
+                "Keep Cost": round(float(kt), 2) if kt is not None and not pd.isna(kt) else None,
+                "Savings vs. Keep": sav,
                 "Latency (s)": round(sec, 2),
             }
         )
